@@ -1,0 +1,190 @@
+---
+- name: Initialize Docker Swarm Cluster
+  hosts: swarm_manager
+  gather_facts: yes
+  become: yes
+  vars:
+    # IP address to advertise. Can be set via:
+    # - Command line: -e swarm_advertise_addr=1.2.3.4
+    # - Inventory variable
+    # - Auto-detected if not provided
+    swarm_advertise_addr: "{{ ansible_facts['default_ipv4']['address'] | default(omit) }}"
+    
+  tasks:
+    - name: Check if Docker is installed
+      command: docker --version
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: Fail if Docker is not installed
+      fail:
+        msg: "Docker is not installed. Please install Docker first."
+      when: docker_check.rc != 0
+
+    - name: Auto-detect IP address if not provided
+      set_fact:
+        swarm_advertise_addr: "{{ ansible_facts['default_ipv4']['address'] }}"
+      when: swarm_advertise_addr is not defined or swarm_advertise_addr == ""
+
+    - name: Get IP address from route (fallback method)
+      shell: |
+        ip route get 8.8.8.8 2>/dev/null | grep -oP 'src \K\S+' || \
+        hostname -I | awk '{print $1}' || \
+        ip addr show | grep -oP 'inet \K[\d.]+' | grep -v '^127\.' | head -1
+      register: detected_ip
+      changed_when: false
+      failed_when: false
+      when: swarm_advertise_addr is not defined or swarm_advertise_addr == ""
+
+    - name: Set detected IP as advertise address
+      set_fact:
+        swarm_advertise_addr: "{{ detected_ip.stdout | trim }}"
+      when: 
+        - (swarm_advertise_addr is not defined or swarm_advertise_addr == "")
+        - detected_ip.stdout is defined
+        - detected_ip.stdout | trim != ""
+
+    - name: Fail if IP address cannot be determined
+      fail:
+        msg: |
+          Could not determine IP address for swarm advertise address.
+          Please specify it using: -e swarm_advertise_addr=1.2.3.4
+      when: swarm_advertise_addr is not defined or swarm_advertise_addr == ""
+
+    - name: Check if swarm is already initialized
+      shell: 'docker info 2>/dev/null | grep -q "Swarm: active" && echo "active" || echo "inactive"'
+      register: swarm_status
+      changed_when: false
+      failed_when: false
+
+    - name: Initialize Docker Swarm
+      command: docker swarm init --advertise-addr "{{ swarm_advertise_addr }}"
+      register: swarm_init
+      when: swarm_status.stdout != "active"
+      changed_when: swarm_init.rc == 0
+      failed_when: swarm_init.rc != 0 and "already part of a swarm" not in swarm_init.stderr
+
+    - name: Get manager join token
+      command: docker swarm join-token manager -q
+      register: manager_token
+      changed_when: false
+
+    - name: Get worker join token
+      command: docker swarm join-token worker -q
+      register: worker_token
+      changed_when: false
+
+    - name: Store tokens for other nodes
+      set_fact:
+        swarm_manager_token: "{{ manager_token.stdout }}"
+        swarm_worker_token: "{{ worker_token.stdout }}"
+        swarm_manager_addr: "{{ swarm_advertise_addr }}"
+
+- name: Join Manager Nodes
+  hosts: swarm_managers
+  gather_facts: no
+  become: yes
+  vars:
+    swarm_manager_addr: "{{ hostvars[groups['swarm_manager'][0]]['swarm_manager_addr'] }}"
+    swarm_manager_token: "{{ hostvars[groups['swarm_manager'][0]]['swarm_manager_token'] }}"
+  
+  tasks:
+    - name: Check if Docker is installed
+      command: docker --version
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: Fail if Docker is not installed
+      fail:
+        msg: "Docker is not installed on {{ inventory_hostname }}. Please install Docker first."
+      when: docker_check.rc != 0
+
+    - name: Check if node is already part of swarm
+      shell: 'docker info 2>/dev/null | grep -q "Swarm: active" && echo "active" || echo "inactive"'
+      register: node_swarm_status
+      changed_when: false
+      failed_when: false
+
+    - name: Join manager node to swarm
+      command: docker swarm join --token "{{ swarm_manager_token }}" "{{ swarm_manager_addr }}:2377"
+      register: join_result
+      when: 
+        - node_swarm_status.stdout != "active"
+        - inventory_hostname != groups['swarm_manager'][0]
+      changed_when: join_result.rc == 0
+      failed_when: join_result.rc != 0 and "already part of a swarm" not in join_result.stderr
+
+    - name: Display join status for manager
+      debug:
+        msg: "Manager {{ inventory_hostname }} is already part of the swarm"
+      when: node_swarm_status.stdout == "active" or inventory_hostname == groups['swarm_manager'][0]
+
+- name: Join Worker Nodes
+  hosts: swarm_workers
+  gather_facts: no
+  become: yes
+  vars:
+    swarm_manager_addr: "{{ hostvars[groups['swarm_manager'][0]]['swarm_manager_addr'] }}"
+    swarm_worker_token: "{{ hostvars[groups['swarm_manager'][0]]['swarm_worker_token'] }}"
+  
+  tasks:
+    - name: Check if Docker is installed
+      command: docker --version
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: Fail if Docker is not installed
+      fail:
+        msg: "Docker is not installed on {{ inventory_hostname }}. Please install Docker first."
+      when: docker_check.rc != 0
+
+    - name: Check if node is already part of swarm
+      shell: 'docker info 2>/dev/null | grep -q "Swarm: active" && echo "active" || echo "inactive"'
+      register: node_swarm_status
+      changed_when: false
+      failed_when: false
+
+    - name: Join worker node to swarm
+      command: docker swarm join --token "{{ swarm_worker_token }}" "{{ swarm_manager_addr }}:2377"
+      register: join_result
+      when: node_swarm_status.stdout != "active"
+      changed_when: join_result.rc == 0
+      failed_when: join_result.rc != 0 and "already part of a swarm" not in join_result.stderr
+
+    - name: Display join status for worker
+      debug:
+        msg: "Worker {{ inventory_hostname }} is already part of the swarm"
+      when: node_swarm_status.stdout == "active"
+
+- name: Display Cluster Status
+  hosts: swarm_manager
+  gather_facts: no
+  become: yes
+  
+  tasks:
+    - name: Get cluster node list
+      command: docker node ls
+      register: node_list
+      changed_when: false
+
+    - name: Display cluster summary
+      debug:
+        msg: |
+          
+          ==========================================
+          Docker Swarm Cluster Setup Complete!
+          ==========================================
+          
+          Cluster Nodes:
+          {{ node_list.stdout }}
+          
+          To view detailed node information:
+            docker node ls
+          
+          To view cluster services:
+            docker service ls
+          
+          ==========================================

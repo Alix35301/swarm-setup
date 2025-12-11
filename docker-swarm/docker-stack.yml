@@ -1,0 +1,233 @@
+version: '3.8'
+
+services:
+  traefik:
+    image: traefik:v2.10
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker.swarmmode=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--certificatesresolvers.letsencrypt.acme.tlschallenge=true"
+      - "--certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-admin@example.com}"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-letsencrypt:/letsencrypt
+    networks:
+      - traefik-proxy
+    deploy:
+      replicas: 2
+      placement:
+        constraints:
+          - node.role == manager
+      update_config:
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.traefik.rule=Host(`traefik.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.traefik.entrypoints=web"
+      - "traefik.http.services.traefik.loadbalancer.server.port=8080"
+
+  # Laravel Web App
+  gems-workspace-web:
+    image: ${REGISTRY:-}gems-workspace-web:${TAG:-latest}
+    environment:
+      - APP_NAME=${WEB_APP_NAME:-Laravel}
+      - APP_ENV=${APP_ENV:-production}
+      - APP_KEY=${WEB_APP_KEY}
+      - APP_DEBUG=${WEB_APP_DEBUG:-false}
+      - APP_URL=${WEB_APP_URL:-http://workspace.${DOMAIN:-localhost}}
+      - DB_CONNECTION=mysql
+      - DB_HOST=${DB_HOST:-mysql}
+      - DB_PORT=${DB_PORT:-3306}
+      - DB_DATABASE=${WEB_DB_DATABASE}
+      - DB_USERNAME=${DB_USERNAME}
+      - DB_PASSWORD=${DB_PASSWORD}
+    networks:
+      - traefik-proxy
+      - backend
+    deploy:
+      replicas: 2
+      update_config:
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.web.rule=Host(`workspace.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.web.entrypoints=web"
+      - "traefik.http.services.web.loadbalancer.server.port=80"
+
+  # API Services
+
+  calendar-api:
+    image: ${REGISTRY:-}calendar-api:${TAG:-latest}
+    environment:
+      - APP_NAME=${CALENDAR_API_APP_NAME:-Calendar API}
+      - APP_ENV=${APP_ENV:-production}
+      - APP_KEY=${CALENDAR_API_APP_KEY}
+      - APP_DEBUG=${CALENDAR_API_APP_DEBUG:-false}
+      - APP_URL=${CALENDAR_API_URL:-http://calendar-api.${DOMAIN:-localhost}}
+      - DB_CONNECTION=mysql
+      - DB_HOST=${DB_HOST:-mysql}
+      - DB_PORT=${DB_PORT:-3306}
+      - DB_DATABASE=${CALENDAR_API_DB_DATABASE}
+      - DB_USERNAME=${DB_USERNAME}
+      - DB_PASSWORD=${DB_PASSWORD}
+    networks:
+      - traefik-proxy
+      - backend
+    deploy:
+      replicas: 2
+      update_config:
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.calendar-api.rule=Host(`calendar-api.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.calendar-api.entrypoints=web"
+      - "traefik.http.services.calendar-api.loadbalancer.server.port=80"
+
+  notifications:
+    image: ${REGISTRY:-}notifications:${TAG:-latest}
+    environment:
+      - APP_NAME=${NOTIFICATIONS_APP_NAME:-Notifications}
+      - APP_ENV=${APP_ENV:-production}
+      - APP_KEY=${NOTIFICATIONS_APP_KEY}
+      - APP_DEBUG=${NOTIFICATIONS_APP_DEBUG:-false}
+      - APP_URL=${NOTIFICATIONS_URL:-http://notifications.${DOMAIN:-localhost}}
+      - DB_CONNECTION=mysql
+      - DB_HOST=${DB_HOST:-mysql}
+      - DB_PORT=${DB_PORT:-3306}
+      - DB_DATABASE=${NOTIFICATIONS_DB_DATABASE}
+      - DB_USERNAME=${DB_USERNAME}
+      - DB_PASSWORD=${DB_PASSWORD}
+    networks:
+      - traefik-proxy
+      - backend
+    deploy:
+      replicas: 2
+      update_config:
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.notifications.rule=Host(`notifications.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.notifications.entrypoints=web"
+      - "traefik.http.services.notifications.loadbalancer.server.port=80"
+
+  opal:
+    image: ${REGISTRY:-}opal:${TAG:-latest}
+    environment:
+      - APP_NAME=${OPAL_APP_NAME:-Opal}
+      - APP_ENV=${APP_ENV:-production}
+      - APP_KEY=${OPAL_APP_KEY}
+      - APP_DEBUG=${OPAL_APP_DEBUG:-false}
+      - APP_URL=${OPAL_URL:-http://opal.${DOMAIN:-localhost}}
+      - DB_CONNECTION=mysql
+      - DB_HOST=${DB_HOST:-mysql}
+      - DB_PORT=${DB_PORT:-3306}
+      - DB_DATABASE=${OPAL_DB_DATABASE}
+      - DB_USERNAME=${DB_USERNAME}
+      - DB_PASSWORD=${DB_PASSWORD}
+    networks:
+      - traefik-proxy
+      - backend
+    deploy:
+      replicas: 2
+      update_config:
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.opal.rule=Host(`opal.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.opal.entrypoints=web"
+      - "traefik.http.services.opal.loadbalancer.server.port=80"
+
+  jade:
+    image: ${REGISTRY:-}jade:${TAG:-latest}
+    environment:
+      - APP_NAME=${JADE_APP_NAME:-Jade}
+      - APP_ENV=${APP_ENV:-production}
+      - APP_KEY=${JADE_APP_KEY}
+      - APP_DEBUG=${JADE_APP_DEBUG:-false}
+      - APP_URL=${JADE_URL:-http://jade.${DOMAIN:-localhost}}
+      - DB_CONNECTION=mysql
+      - DB_HOST=${DB_HOST:-mysql}
+      - DB_PORT=${DB_PORT:-3306}
+      - DB_DATABASE=${JADE_DB_DATABASE}
+      - DB_USERNAME=${DB_USERNAME}
+      - DB_PASSWORD=${DB_PASSWORD}
+    networks:
+      - traefik-proxy
+      - backend
+    deploy:
+      replicas: 2
+      update_config:
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.jade.rule=Host(`jade.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.jade.entrypoints=web"
+      - "traefik.http.services.jade.loadbalancer.server.port=80"
+
+  topaz:
+    image: ${REGISTRY:-}topaz:${TAG:-latest}
+    environment:
+      - APP_NAME=${TOPAZ_APP_NAME:-Topaz}
+      - APP_ENV=${APP_ENV:-production}
+      - APP_KEY=${TOPAZ_APP_KEY}
+      - APP_DEBUG=${TOPAZ_APP_DEBUG:-false}
+      - APP_URL=${TOPAZ_URL:-http://topaz.${DOMAIN:-localhost}}
+      - DB_CONNECTION=mysql
+      - DB_HOST=${DB_HOST:-mysql}
+      - DB_PORT=${DB_PORT:-3306}
+      - DB_DATABASE=${TOPAZ_DB_DATABASE}
+      - DB_USERNAME=${DB_USERNAME}
+      - DB_PASSWORD=${DB_PASSWORD}
+    networks:
+      - traefik-proxy
+      - backend
+    deploy:
+      replicas: 2
+      update_config:
+        parallelism: 1
+        delay: 10s
+      restart_policy:
+        condition: on-failure
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.topaz.rule=Host(`topaz.${DOMAIN:-localhost}`)"
+      - "traefik.http.routers.topaz.entrypoints=web"
+      - "traefik.http.services.topaz.loadbalancer.server.port=80"
+
+networks:
+  traefik-proxy:
+    driver: overlay
+    attachable: true
+  backend:
+    driver: overlay
+    internal: true
+
+volumes:
+  traefik-letsencrypt:
+    driver: local

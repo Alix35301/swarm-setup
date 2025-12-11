@@ -1,0 +1,145 @@
+---
+- name: Restart MariaDB Galera Cluster with Host Networking
+  hosts: galera_nodes
+  become: yes
+  # deployment_path is defined in inventory.ini
+
+  tasks:
+    - name: Stop all containers
+      shell: cd {{ deployment_path }} && docker-compose down
+      args:
+        chdir: "{{ deployment_path }}"
+      ignore_errors: yes
+
+    - name: Copy updated docker-compose file for node1
+      copy:
+        src: "../docker-compose.node1.yml"
+        dest: "{{ deployment_path }}/docker-compose.yml"
+        mode: '0644'
+      when: inventory_hostname == "node1"
+
+    - name: Copy updated docker-compose file for node2
+      copy:
+        src: "../docker-compose.node2.yml"
+        dest: "{{ deployment_path }}/docker-compose.yml"
+        mode: '0644'
+      when: inventory_hostname == "node2"
+
+    - name: Copy updated docker-compose file for node3
+      copy:
+        src: "../docker-compose.node3.yml"
+        dest: "{{ deployment_path }}/docker-compose.yml"
+        mode: '0644'
+      when: inventory_hostname == "node3"
+
+- name: Bootstrap Node 1 (Start Cluster)
+  hosts: node1
+  become: yes
+  # deployment_path is defined in inventory.ini
+
+  tasks:
+    - name: Start MariaDB Galera on node1 (bootstrap)
+      shell: cd {{ deployment_path }} && docker-compose up -d
+      args:
+        chdir: "{{ deployment_path }}"
+
+    - name: Wait for node1 MySQL to be ready
+      wait_for:
+        port: 3306
+        host: 127.0.0.1
+        delay: 15
+        timeout: 120
+
+    - name: Verify node1 is running
+      shell: docker exec mariadb-galera-1 mysql -uroot -p{{ mysql_root_password }} -e "SELECT 1;" 2>/dev/null
+      register: node1_ready
+      changed_when: false
+      retries: 10
+      delay: 5
+      until: node1_ready.rc == 0
+
+    - name: Wait for node1 cluster to initialize
+      pause:
+        seconds: 10
+
+    - name: Check node1 cluster status
+      shell: docker exec mariadb-galera-1 mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_cluster_size';" 2>/dev/null
+      register: node1_status
+      changed_when: false
+
+    - name: Display node1 status
+      debug:
+        msg: "{{ node1_status.stdout }}"
+
+- name: Start Remaining Nodes
+  hosts: node2:node3
+  become: yes
+  # deployment_path is defined in inventory.ini
+  serial: 1
+
+  tasks:
+    - name: Start MariaDB Galera container
+      shell: cd {{ deployment_path }} && docker-compose up -d
+      args:
+        chdir: "{{ deployment_path }}"
+
+    - name: Wait for MySQL to be ready
+      wait_for:
+        port: 3306
+        host: 127.0.0.1
+        delay: 10
+        timeout: 120
+
+    - name: Get container name for this node
+      set_fact:
+        container_name: "mariadb-galera-{{ inventory_hostname | regex_replace('node', '') }}"
+
+    - name: Verify container is running
+      shell: docker exec {{ container_name }} mysql -uroot -p{{ mysql_root_password }} -e "SELECT 1;" 2>/dev/null
+      register: node_ready
+      changed_when: false
+      retries: 10
+      delay: 5
+      until: node_ready.rc == 0
+
+    - name: Wait for node to join cluster
+      pause:
+        seconds: 10
+
+- name: Verify Cluster Status
+  hosts: node1
+  become: yes
+
+  tasks:
+    - name: Wait a bit for cluster to stabilize
+      pause:
+        seconds: 15
+
+    - name: Check cluster size
+      shell: docker exec mariadb-galera-1 mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_cluster_size';" 2>/dev/null
+      register: cluster_size
+      changed_when: false
+
+    - name: Display cluster size
+      debug:
+        msg: "{{ cluster_size.stdout }}"
+
+    - name: Check cluster ready status
+      shell: docker exec mariadb-galera-1 mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_ready';" 2>/dev/null
+      register: cluster_ready
+      changed_when: false
+
+    - name: Display cluster ready status
+      debug:
+        msg: "{{ cluster_ready.stdout }}"
+
+    - name: Get all wsrep status
+      shell: docker exec mariadb-galera-1 mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_%';" 2>/dev/null | grep -E "(wsrep_cluster_size|wsrep_ready|wsrep_connected|wsrep_local_state_comment)"
+      register: wsrep_status
+      changed_when: false
+      failed_when: false
+
+    - name: Display cluster details
+      debug:
+        msg: "{{ wsrep_status.stdout_lines }}"
+

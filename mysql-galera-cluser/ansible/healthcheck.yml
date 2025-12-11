@@ -1,0 +1,149 @@
+---
+- name: Check MariaDB Galera Cluster Health
+  hosts: galera_nodes
+  become: yes
+  gather_facts: no
+  # deployment_path is defined in inventory.ini
+
+  tasks:
+    - name: Check if containers are running
+      shell: docker ps --filter "name=mariadb-galera" --format "{{ '{{' }}.Names{{ '}}' }}"
+      register: running_containers
+      changed_when: false
+      failed_when: false
+
+    - name: Get container name for this node
+      set_fact:
+        container_name: "mariadb-galera-{{ inventory_hostname | regex_replace('node', '') }}"
+
+    - name: Check if container exists
+      shell: docker ps -a --filter "name={{ container_name }}" --format "{{ '{{' }}.Names{{ '}}' }}"
+      register: container_exists
+      changed_when: false
+      failed_when: false
+
+    - name: Check MySQL connectivity
+      shell: docker exec {{ container_name }} mysql -uroot -p{{ mysql_root_password }} -e "SELECT 1;" 2>/dev/null
+      register: mysql_check
+      changed_when: false
+      failed_when: false
+      when: container_exists.stdout != ""
+
+    - name: Check cluster size
+      shell: docker exec {{ container_name }} mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_cluster_size';" 2>/dev/null
+      register: cluster_size
+      changed_when: false
+      failed_when: false
+      when: container_exists.stdout != ""
+
+    - name: Check if node is ready
+      shell: docker exec {{ container_name }} mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_ready';" 2>/dev/null | grep "ON" || echo "OFF"
+      register: wsrep_ready
+      changed_when: false
+      failed_when: false
+      when: container_exists.stdout != ""
+
+    - name: Check if node is connected
+      shell: docker exec {{ container_name }} mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_connected';" 2>/dev/null | grep "ON" || echo "OFF"
+      register: wsrep_connected
+      changed_when: false
+      failed_when: false
+      when: container_exists.stdout != ""
+
+    - name: Get node state
+      shell: docker exec {{ container_name }} mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_local_state_comment';" 2>/dev/null
+      register: node_state
+      changed_when: false
+      failed_when: false
+      when: container_exists.stdout != ""
+
+    - name: Get cluster status
+      shell: docker exec {{ container_name }} mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_cluster_status';" 2>/dev/null
+      register: cluster_status
+      changed_when: false
+      failed_when: false
+      when: container_exists.stdout != ""
+
+    - name: Get node UUID
+      shell: docker exec {{ container_name }} mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_local_uuid';" 2>/dev/null
+      register: node_uuid
+      changed_when: false
+      failed_when: false
+      when: container_exists.stdout != ""
+
+    - name: Determine node health status
+      set_fact:
+        node_healthy: "{{ 
+          (container_name in running_containers.stdout) and 
+          (mysql_check.rc | default(1) == 0) and 
+          ('ON' in wsrep_ready.stdout) and 
+          ('ON' in wsrep_connected.stdout)
+        }}"
+      when: container_exists.stdout != ""
+
+    - name: Set unhealthy status if container doesn't exist
+      set_fact:
+        node_healthy: false
+      when: container_exists.stdout == ""
+
+    - name: Display individual node health status
+      debug:
+        msg: |
+          ========================================
+          Node: {{ inventory_hostname }}
+          Container: {{ container_name }}
+          ========================================
+          Container Running: {{ 'YES' if container_name in running_containers.stdout else 'NO' }}
+          MySQL Connectivity: {{ 'OK' if (mysql_check.rc | default(1) == 0) else 'FAILED' }}
+          Cluster Size: {{ cluster_size.stdout_lines[1] | default('N/A') if cluster_size.stdout_lines is defined else 'N/A' }}
+          WSREP Ready: {{ 'ON' if 'ON' in wsrep_ready.stdout else 'OFF' }}
+          WSREP Connected: {{ 'ON' if 'ON' in wsrep_connected.stdout else 'OFF' }}
+          Node State: {{ node_state.stdout_lines[1] | default('N/A') if node_state.stdout_lines is defined else 'N/A' }}
+          Cluster Status: {{ cluster_status.stdout_lines[1] | default('N/A') if cluster_status.stdout_lines is defined else 'N/A' }}
+          Node UUID: {{ node_uuid.stdout_lines[1] | default('N/A') if node_uuid.stdout_lines is defined else 'N/A' }}
+          Health Status: {{ 'HEALTHY ✓' if node_healthy | default(false) else 'UNHEALTHY ✗' }}
+          ========================================
+
+- name: Overall Cluster Health Summary
+  hosts: node1
+  become: yes
+  gather_facts: no
+
+  tasks:
+    - name: Get full cluster status from node1
+      shell: docker exec mariadb-galera-1 mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_%';" 2>/dev/null | grep -E "(wsrep_cluster_size|wsrep_ready|wsrep_connected|wsrep_cluster_status|wsrep_local_state_comment|wsrep_cluster_uuid)"
+      register: cluster_status
+      changed_when: false
+      failed_when: false
+
+    - name: Get cluster members
+      shell: docker exec mariadb-galera-1 mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_incoming_addresses';" 2>/dev/null
+      register: cluster_members
+      changed_when: false
+      failed_when: false
+
+    - name: Check for split-brain scenario
+      shell: docker exec mariadb-galera-1 mysql -uroot -p{{ mysql_root_password }} -e "SHOW STATUS LIKE 'wsrep_cluster_conf_id';" 2>/dev/null
+      register: cluster_conf_id
+      changed_when: false
+      failed_when: false
+
+    - name: Display cluster summary
+      debug:
+        msg: |
+          ========================================
+          CLUSTER HEALTH SUMMARY
+          ========================================
+          {{ cluster_status.stdout_lines | join('\n') }}
+          
+          Cluster Members:
+          {{ cluster_members.stdout_lines[1] | default('N/A') if cluster_members.stdout_lines is defined else 'N/A' }}
+          
+          Configuration ID:
+          {{ cluster_conf_id.stdout_lines[1] | default('N/A') if cluster_conf_id.stdout_lines is defined else 'N/A' }}
+          ========================================
+          
+          Health Check Complete!
+          Run this playbook regularly to monitor cluster health.
+          ========================================
+

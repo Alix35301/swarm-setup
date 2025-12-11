@@ -1,0 +1,83 @@
+---
+- name: Check Docker Swarm Cluster Health
+  hosts: swarm_manager
+  gather_facts: no
+  become: yes
+  
+  tasks:
+    - name: Check if Docker is running
+      command: docker --version
+      register: docker_version
+      changed_when: false
+      failed_when: false
+
+    - name: Check swarm status
+      shell: 'docker info 2>/dev/null | grep -q "Swarm: active" && echo "active" || echo "inactive"'
+      register: swarm_status
+      changed_when: false
+      failed_when: false
+
+    - name: Get all nodes in the cluster
+      command: docker node ls
+      register: node_details
+      changed_when: false
+      failed_when: false
+
+    - name: Count nodes by status
+      set_fact:
+        total_nodes: "{{ (node_details.stdout_lines | length) - 1 }}"
+        ready_nodes: "{{ node_details.stdout | regex_findall('Ready') | length }}"
+        down_nodes: "{{ node_details.stdout | regex_findall('Down') | length }}"
+
+    - name: Get service status
+      command: docker service ls
+      register: service_list
+      changed_when: false
+      failed_when: false
+
+    - name: Get stack services
+      command: docker stack ls
+      register: stack_list
+      changed_when: false
+      failed_when: false
+
+    - name: Display cluster health summary
+      debug:
+        msg: |
+          
+          ==========================================
+          Docker Swarm Cluster Health Check
+          ==========================================
+          
+          Swarm Status: {{ swarm_status.stdout | upper }}
+          Docker Version: {{ docker_version.stdout }}
+          
+          Node Summary:
+          - Total Nodes: {{ total_nodes }}
+          - Ready Nodes: {{ ready_nodes }}
+          - Down Nodes: {{ down_nodes }}
+          
+          Node Details:
+          {{ node_details.stdout }}
+          
+          {% if stack_list.stdout_lines | length > 1 %}
+          Stacks Deployed:
+          {{ stack_list.stdout }}
+          {% endif %}
+          
+          {% if service_list.stdout_lines | length > 1 %}
+          Services:
+          {{ service_list.stdout }}
+          {% endif %}
+          
+          ==========================================
+
+    - name: Check for unhealthy nodes
+      fail:
+        msg: "⚠️  Cluster has {{ down_nodes }} down node(s). Please investigate."
+      when: down_nodes | int > 0
+
+    - name: Check if swarm is active
+      fail:
+        msg: "❌ Swarm is not active on this node."
+      when: swarm_status.stdout != "active"

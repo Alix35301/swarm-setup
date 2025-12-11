@@ -1,0 +1,169 @@
+---
+- name: Setup MariaDB Galera Cluster Nodes
+  hosts: galera_nodes
+  become: yes
+  vars:
+    docker_compose_version: "2.24.0"
+    # deployment_path is defined in inventory.ini
+    
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+      when: ansible_os_family == "Debian"
+
+    - name: Install required packages
+      apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gnupg
+          - lsb-release
+          - python3-pip
+          - ufw
+        state: present
+      when: ansible_os_family == "Debian"
+
+    - name: Add Docker GPG key
+      apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+      when: ansible_os_family == "Debian"
+
+    - name: Add Docker repository
+      apt_repository:
+        repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        state: present
+      when: ansible_os_family == "Debian"
+
+    - name: Install Docker
+      apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+      when: ansible_os_family == "Debian"
+
+    - name: Install Docker Compose standalone (alternative method)
+      get_url:
+        url: "https://github.com/docker/compose/releases/download/v{{ docker_compose_version }}/docker-compose-linux-x86_64"
+        dest: /usr/local/bin/docker-compose
+        mode: '0755'
+      when: ansible_os_family == "Debian"
+
+    - name: Start and enable Docker service
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Add user to docker group
+      user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: yes
+
+    - name: Configure firewall - Allow SSH
+      shell: ufw allow 22/tcp comment 'SSH' || true
+      changed_when: false
+
+    - name: Configure firewall - Allow MySQL port
+      shell: ufw allow 3306/tcp comment 'MySQL' || true
+      changed_when: false
+
+    - name: Configure firewall - Allow Galera replication port
+      shell: ufw allow 4567/tcp comment 'Galera replication' || true
+      changed_when: false
+
+    - name: Configure firewall - Allow SST port
+      shell: ufw allow 4444/tcp comment 'State Snapshot Transfer' || true
+      changed_when: false
+
+    - name: Configure firewall - Allow IST port
+      shell: ufw allow 4568/tcp comment 'Incremental State Transfer' || true
+      changed_when: false
+
+    - name: Allow communication between Galera nodes
+      shell: |
+        ufw allow from {{ item }} to any port 3306 comment 'MySQL from Galera node {{ item }}' || true
+        ufw allow from {{ item }} to any port 4567 comment 'Galera replication from {{ item }}' || true
+        ufw allow from {{ item }} to any port 4444 comment 'SST from {{ item }}' || true
+        ufw allow from {{ item }} to any port 4568 comment 'IST from {{ item }}' || true
+      loop:
+        - "10.242.254.29"
+        - "10.242.254.30"
+        - "10.242.254.31"
+      changed_when: false
+
+    - name: Set firewall default policy
+      shell: |
+        ufw --force default deny incoming
+        ufw --force default allow outgoing
+      changed_when: false
+
+    - name: Enable firewall
+      shell: ufw --force enable
+      changed_when: false
+
+    - name: Create deployment directory
+      file:
+        path: "{{ deployment_path }}"
+        state: directory
+        mode: '0755'
+
+    - name: Create galera-config directory
+      file:
+        path: "{{ deployment_path }}/galera-config"
+        state: directory
+        mode: '0755'
+
+    - name: Copy docker-compose file for node1
+      copy:
+        src: "../docker-compose.node1.yml"
+        dest: "{{ deployment_path }}/docker-compose.yml"
+        mode: '0644'
+      when: inventory_hostname == "node1"
+
+    - name: Copy docker-compose file for node2
+      copy:
+        src: "../docker-compose.node2.yml"
+        dest: "{{ deployment_path }}/docker-compose.yml"
+        mode: '0644'
+      when: inventory_hostname == "node2"
+
+    - name: Copy docker-compose file for node3
+      copy:
+        src: "../docker-compose.node3.yml"
+        dest: "{{ deployment_path }}/docker-compose.yml"
+        mode: '0644'
+      when: inventory_hostname == "node3"
+
+    - name: Create .env file
+      template:
+        src: env.j2
+        dest: "{{ deployment_path }}/.env"
+        mode: '0600'
+
+    - name: Verify Docker installation
+      command: docker --version
+      register: docker_version
+      changed_when: false
+
+    - name: Display Docker version
+      debug:
+        msg: "{{ docker_version.stdout }}"
+
+    - name: Verify Docker Compose installation
+      command: docker-compose --version
+      register: docker_compose_version
+      changed_when: false
+
+    - name: Display Docker Compose version
+      debug:
+        msg: "{{ docker_compose_version.stdout }}"
+

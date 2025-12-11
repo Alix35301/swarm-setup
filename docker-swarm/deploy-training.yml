@@ -1,0 +1,189 @@
+---
+- name: Deploy Training Stack to Docker Swarm
+  hosts: swarm_manager
+  gather_facts: yes
+  become: yes
+  vars:
+    stack_name: "gems-stack-training"
+    compose_file: "docker-stack.training.yml"
+    env_file: ".env.training"
+    env_file_dest: ".env"
+    remote_deploy_dir: "/tmp/gems-deployment"
+    
+  tasks:
+    - name: Check if Docker is installed
+      command: docker --version
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: Fail if Docker is not installed
+      fail:
+        msg: "Docker is not installed. Please install Docker first."
+      when: docker_check.rc != 0
+
+    - name: Check if node is a swarm manager
+      shell: 'docker info 2>/dev/null | grep -q "Swarm: active" && docker info 2>/dev/null | grep -q "Is Manager: true" && echo "yes" || echo "no"'
+      register: is_manager
+      changed_when: false
+      failed_when: false
+
+    - name: Fail if node is not a swarm manager
+      fail:
+        msg: "This node is not a Docker Swarm manager. Deployment must be run on a manager node."
+      when: is_manager.stdout != "yes"
+
+    - name: Create remote deployment directory
+      file:
+        path: "{{ remote_deploy_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Copy docker-stack.training.yml to manager
+      copy:
+        src: "{{ compose_file }}"
+        dest: "{{ remote_deploy_dir }}/{{ compose_file }}"
+        mode: '0644'
+
+    - name: Check if .env.training exists locally
+      stat:
+        path: "{{ env_file }}"
+      register: env_training_file
+      delegate_to: localhost
+      become: no
+      run_once: true
+
+    - name: Check if .env exists locally
+      stat:
+        path: "{{ env_file_dest }}"
+      register: env_file_stat
+      delegate_to: localhost
+      become: no
+      run_once: true
+
+    - name: Copy .env.training to manager (if .env doesn't exist)
+      copy:
+        src: "{{ env_file }}"
+        dest: "{{ remote_deploy_dir }}/{{ env_file_dest }}"
+        mode: '0600'
+      when: 
+        - env_training_file.stat.exists
+        - not env_file_stat.stat.exists
+
+    - name: Copy .env to manager (if it exists)
+      copy:
+        src: "{{ env_file_dest }}"
+        dest: "{{ remote_deploy_dir }}/{{ env_file_dest }}"
+        mode: '0600'
+      when: env_file_stat.stat.exists
+
+    - name: Fail if no environment file found
+      fail:
+        msg: |
+          No environment file found!
+          Please ensure either .env or .env.training exists in the deployment directory.
+      when: 
+        - not env_training_file.stat.exists
+        - not env_file_stat.stat.exists
+      delegate_to: localhost
+      become: no
+      run_once: true
+
+    - name: Check if production stack is running
+      shell: docker stack ls --format "{{ '{{' }}.Name{{ '}}' }}" | grep -q "^gems-stack$" && echo "exists" || echo "not_exists"
+      register: production_stack_exists
+      changed_when: false
+      failed_when: false
+
+    - name: Check for port 80 usage by production Traefik
+      shell: docker service ls --filter "name=traefik_traefik" --format "{{ '{{' }}.Name{{ '}}' }}" | grep -q "traefik_traefik" && echo "exists" || echo "not_exists"
+      register: production_traefik_exists
+      changed_when: false
+      failed_when: false
+      when: production_stack_exists.stdout == "exists"
+
+    - name: Fail if port conflict detected
+      fail:
+        msg: |
+          Port conflict detected!
+          
+          The production stack (gems-stack) has Traefik running on port 80.
+          The training stack also needs port 80 for Traefik.
+          
+          Solutions:
+          1. Stop the production stack: docker stack rm gems-stack
+          2. Use different ports for training (modify docker-stack.training.yml ports)
+          3. Share the same Traefik instance (more complex setup)
+          
+          To use different ports, change in docker-stack.training.yml:
+            ports:
+              - "8081:80"    # Instead of "80:80"
+              - "8443:443"   # Instead of "443:443"
+      when: 
+        - production_stack_exists.stdout == "exists"
+        - production_traefik_exists.stdout == "exists"
+
+    - name: Check if stack already exists
+      shell: docker stack ls --format "{{ '{{' }}.Name{{ '}}' }}" | grep -q "^{{ stack_name }}$" && echo "exists" || echo "not_exists"
+      register: stack_exists
+      changed_when: false
+      failed_when: false
+
+    - name: Deploy training stack
+      shell: |
+        cd {{ remote_deploy_dir }}
+        bash -c "set -a && source {{ env_file_dest }} && set +a && docker stack deploy -c {{ compose_file }} {{ stack_name }}"
+      register: deploy_result
+      args:
+        executable: /bin/bash
+      changed_when: "'Creating' in deploy_result.stdout or 'Updating' in deploy_result.stdout or 'Updated' in deploy_result.stdout"
+      failed_when: deploy_result.rc != 0
+
+    - name: Wait for services to be ready
+      shell: docker stack services {{ stack_name }} --format "{{ '{{' }}.Name{{ '}}' }}"
+      register: stack_services
+      changed_when: false
+      until: stack_services.rc == 0
+      retries: 5
+      delay: 5
+
+    - name: Get stack services status
+      shell: docker stack services {{ stack_name }}
+      register: services_status
+      changed_when: false
+
+    - name: Display deployment summary
+      debug:
+        msg: |
+          
+          ==========================================
+          Training Stack Deployment Complete!
+          ==========================================
+          
+          Stack Name: {{ stack_name }}
+          Compose File: {{ compose_file }}
+          
+          Services Status:
+          {{ services_status.stdout }}
+          
+          To check detailed service status:
+            docker stack services {{ stack_name }}
+          
+          To view service logs:
+            docker service logs -f {{ stack_name }}_<service-name>
+          
+          To remove the stack:
+            docker stack rm {{ stack_name }}
+          
+          ==========================================
+
+    - name: Get service details
+      shell: docker service ls --filter "label=com.docker.stack.namespace={{ stack_name }}"
+      register: service_list
+      changed_when: false
+
+    - name: Display service list
+      debug:
+        msg: |
+          Deployed Services:
+          {{ service_list.stdout }}

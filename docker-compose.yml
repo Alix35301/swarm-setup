@@ -1,0 +1,134 @@
+version: '3.8'
+
+services:
+  mariadb-galera-1:
+    image: mariadb:10.11
+    container_name: mariadb-galera-1
+    hostname: mariadb-galera-1
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-gems}
+      MYSQL_USER: ${MYSQL_USER:-gems_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-gems_password}
+      MYSQL_INITDB_SKIP_TZINFO: 1
+      WSREP_NODE_NAME: mariadb-galera-1
+      WSREP_NODE_ADDRESS: mariadb-galera-1
+      WSREP_CLUSTER_NAME: galera-cluster
+      WSREP_CLUSTER_ADDRESS: gcomm://mariadb-galera-1,mariadb-galera-2,mariadb-galera-3
+      WSREP_SST_METHOD: mariabackup
+      WSREP_SST_AUTH: root:${MYSQL_ROOT_PASSWORD:-rootpassword}
+    volumes:
+      - mariadb-galera-1-data:/var/lib/mysql
+      - ./galera-config:/etc/mysql/conf.d
+    ports:
+      - "3306:3306"
+    networks:
+      - galera-network
+    command: >
+      --wsrep-new-cluster
+      --wsrep-provider=/usr/lib/galera/libgalera_smm.so
+      --wsrep-cluster-name=galera-cluster
+      --wsrep-cluster-address=gcomm://mariadb-galera-1,mariadb-galera-2,mariadb-galera-3
+      --wsrep-node-name=mariadb-galera-1
+      --wsrep-node-address=mariadb-galera-1
+      --wsrep-sst-method=mariabackup
+      --wsrep-sst-auth=root:${MYSQL_ROOT_PASSWORD:-rootpassword}
+      --binlog-format=row
+      --default-storage-engine=innodb
+      --innodb-autoinc-lock-mode=2
+      --innodb-locks-unsafe-for-binlog=1
+      --wsrep-provider-options="gmcast.listen_addr=tcp://0.0.0.0:4567"
+      --wsrep-sst-receive-address=mariadb-galera-1:4444
+    restart: unless-stopped
+
+  mariadb-galera-2:
+    image: mariadb:10.11
+    container_name: mariadb-galera-2
+    hostname: mariadb-galera-2
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-gems}
+      MYSQL_USER: ${MYSQL_USER:-gems_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-gems_password}
+      MYSQL_INITDB_SKIP_TZINFO: 1
+      WSREP_NODE_NAME: mariadb-galera-2
+      WSREP_NODE_ADDRESS: mariadb-galera-2
+      WSREP_CLUSTER_NAME: galera-cluster
+      WSREP_CLUSTER_ADDRESS: gcomm://mariadb-galera-1,mariadb-galera-2,mariadb-galera-3
+      WSREP_SST_METHOD: mariabackup
+      WSREP_SST_AUTH: root:${MYSQL_ROOT_PASSWORD:-rootpassword}
+    volumes:
+      - mariadb-galera-2-data:/var/lib/mysql
+      - ./galera-config:/etc/mysql/conf.d
+    ports:
+      - "3307:3306"
+    networks:
+      - galera-network
+    command: >
+      --wsrep-provider=/usr/lib/galera/libgalera_smm.so
+      --wsrep-cluster-name=galera-cluster
+      --wsrep-cluster-address=gcomm://mariadb-galera-1,mariadb-galera-2,mariadb-galera-3
+      --wsrep-node-name=mariadb-galera-2
+      --wsrep-node-address=mariadb-galera-2
+      --wsrep-sst-method=mariabackup
+      --wsrep-sst-auth=root:${MYSQL_ROOT_PASSWORD:-rootpassword}
+      --binlog-format=row
+      --default-storage-engine=innodb
+      --innodb-autoinc-lock-mode=2
+      --innodb-locks-unsafe-for-binlog=1
+      --wsrep-provider-options="gmcast.listen_addr=tcp://0.0.0.0:4567"
+      --wsrep-sst-receive-address=mariadb-galera-2:4444
+    depends_on:
+      - mariadb-galera-1
+    restart: unless-stopped
+
+  mariadb-galera-3:
+    image: mariadb:10.11
+    container_name: mariadb-galera-3
+    hostname: mariadb-galera-3
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-gems}
+      MYSQL_USER: ${MYSQL_USER:-gems_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-gems_password}
+      MYSQL_INITDB_SKIP_TZINFO: 1
+      WSREP_NODE_NAME: mariadb-galera-3
+      WSREP_NODE_ADDRESS: mariadb-galera-3
+      WSREP_CLUSTER_NAME: galera-cluster
+      WSREP_CLUSTER_ADDRESS: gcomm://mariadb-galera-1,mariadb-galera-2,mariadb-galera-3
+      WSREP_SST_METHOD: mariabackup
+      WSREP_SST_AUTH: root:${MYSQL_ROOT_PASSWORD:-rootpassword}
+    volumes:
+      - mariadb-galera-3-data:/var/lib/mysql
+      - ./galera-config:/etc/mysql/conf.d
+    ports:
+      - "3308:3306"
+    networks:
+      - galera-network
+    command: >
+      --wsrep-provider=/usr/lib/galera/libgalera_smm.so
+      --wsrep-cluster-name=galera-cluster
+      --wsrep-cluster-address=gcomm://mariadb-galera-2,mariadb-galera-1,mariadb-galera-3
+      --wsrep-node-name=mariadb-galera-3
+      --wsrep-node-address=mariadb-galera-3
+      --wsrep-sst-method=mariabackup
+      --wsrep-sst-auth=root:${MYSQL_ROOT_PASSWORD:-rootpassword}
+      --binlog-format=row
+      --default-storage-engine=innodb
+      --innodb-autoinc-lock-mode=2
+      --innodb-locks-unsafe-for-binlog=1
+      --wsrep-provider-options="gmcast.listen_addr=tcp://0.0.0.0:4567"
+      --wsrep-sst-receive-address=mariadb-galera-3:4444
+    depends_on:
+      - mariadb-galera-1
+    restart: unless-stopped
+
+volumes:
+  mariadb-galera-1-data:
+  mariadb-galera-2-data:
+  mariadb-galera-3-data:
+
+networks:
+  galera-network:
+    driver: bridge
+
